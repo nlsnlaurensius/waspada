@@ -14,6 +14,7 @@ from drowsiness_pipeline.camera import CameraConfig, WebcamCapture
 from drowsiness_pipeline.core import FaceLandmarkDetector, average_ear
 from drowsiness_pipeline.logic import DrowsinessMonitor, DrowsinessStatus
 from drowsiness_pipeline.logic.sensor_fusion import UartSensorReader, calculate_fusion
+from drowsiness_pipeline.logic.gpio_buzzer import GpioBuzzer, buzzer_should_be_active
 from drowsiness_pipeline.utils import FramePreprocessor, draw_status
 
 
@@ -77,6 +78,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--mqtt-interval", type=float, default=5.0, help="seconds between status messages")
     parser.add_argument("--uart-port", help="ESP32 UART port, for example /dev/serial0")
     parser.add_argument("--uart-baud", type=int, default=115200)
+    parser.add_argument(
+        "--buzzer-gpio",
+        type=int,
+        default=None,
+        help="optional BCM GPIO pin for an active buzzer module (for example 18)",
+    )
     return parser
 
 
@@ -92,6 +99,10 @@ def _validate_args(parser: argparse.ArgumentParser, args: argparse.Namespace) ->
         parser.error("--max-frames must be at least 1")
     if args.uart_baud < 1:
         parser.error("--uart-baud must be positive")
+    if args.buzzer_gpio is not None and (
+        not 4 <= args.buzzer_gpio <= 27 or args.buzzer_gpio in (14, 15)
+    ):
+        parser.error("--buzzer-gpio must be a free BCM GPIO pin (4-27; not UART pins 14/15)")
     if args.mqtt:
         if args.mqtt_latitude is None or not math.isfinite(args.mqtt_latitude) or not -90 <= args.mqtt_latitude <= 90:
             parser.error("--mqtt-latitude must be between -90 and 90")
@@ -129,12 +140,16 @@ def run(args: argparse.Namespace) -> int:
     last_log_time = time.perf_counter()
     publisher = None
     sensor_reader = None
+    buzzer = None
     last_publish_time = 0.0
     last_published_status = None
     last_fusion_alert = False
     uart_healthy = None
 
     try:
+        if args.buzzer_gpio is not None:
+            buzzer = GpioBuzzer(args.buzzer_gpio)
+            print(f"[Buzzer] Ready on BCM GPIO {args.buzzer_gpio}", flush=True)
         if args.mqtt:
             publisher = MqttPublisher(
                 latitude=args.mqtt_latitude,
@@ -187,6 +202,14 @@ def run(args: argparse.Namespace) -> int:
                     else:
                         alert_started = fusion is not None and fusion.drowsy and not last_fusion_alert
                     last_fusion_alert = fusion.drowsy if fusion is not None else False
+                    if buzzer is not None:
+                        buzzer.set_active(
+                            buzzer_should_be_active(
+                                eye_alert=status.alert_active,
+                                fusion=fusion,
+                                fusion_required=sensor_reader is not None,
+                            )
+                        )
                     if alert_started:
                         print(
                             f"ALERT: score={fusion.score:.2f}" if fusion is not None else
@@ -239,6 +262,8 @@ def run(args: argparse.Namespace) -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        if buzzer is not None:
+            buzzer.close()
         if publisher is not None:
             publisher.close()
         if sensor_reader is not None:
