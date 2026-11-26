@@ -1,6 +1,11 @@
 import unittest
 
-from drowsiness_pipeline.logic.sensor_fusion import calculate_fusion, parse_sensor_frame
+from drowsiness_pipeline.logic.sensor_fusion import (
+    calculate_fusion,
+    parse_ecg_sample,
+    parse_fsr_sample,
+    parse_sensor_frame,
+)
 
 
 class SensorFusionTests(unittest.TestCase):
@@ -32,6 +37,18 @@ class SensorFusionTests(unittest.TestCase):
         self.assertIsNone(parse_sensor_frame(b"F,1,142,142\n"))
         self.assertIsNone(parse_sensor_frame(b"F,1,4000,142,0,0,0\n"))
         self.assertIsNone(parse_sensor_frame(b"F,1,142,142,0,0,3\n"))
+
+    def test_real_ecg_and_fsr_uart_records_parse_as_separate_inputs(self):
+        ecg = parse_ecg_sample(b"E,501,1650,0,0\n")
+        fsr = parse_fsr_sample(b"F,77,2780,3020\n")
+        self.assertEqual((ecg.sequence, ecg.raw_mv, ecg.lo_plus, ecg.lo_minus), (501, 1650, 0, 0))
+        self.assertEqual((fsr.sequence, fsr.left_mv, fsr.right_mv), (77, 2780, 3020))
+
+    def test_malformed_raw_uart_records_are_rejected(self):
+        self.assertIsNone(parse_ecg_sample(b"E,1,4000,0,0\n"))
+        self.assertIsNone(parse_ecg_sample(b"E,1,1200,2,0\n"))
+        self.assertIsNone(parse_fsr_sample(b"F,1,142,142,1,1,1\n"))
+        self.assertIsNone(parse_fsr_sample(b"F,1,-1,142\n"))
 
 
 if __name__ == "__main__":

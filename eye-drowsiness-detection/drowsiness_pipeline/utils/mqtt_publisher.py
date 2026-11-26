@@ -6,7 +6,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-from drowsiness_pipeline.logic.sensor_fusion import FusionResult, SensorFrame
+from drowsiness_pipeline.logic.sensor_fusion import EcgSample, FsrSample, FusionResult, SensorFrame
 
 
 def read_raspi_serial() -> str:
@@ -49,7 +49,9 @@ class MqttPublisher:
         self._client.loop_start()
 
     def publish(self, drowsy: bool, *, fusion: FusionResult | None = None,
-                frame: SensorFrame | None = None) -> None:
+                frame: SensorFrame | None = None,
+                ecg_sample: EcgSample | None = None,
+                fsr_sample: FsrSample | None = None) -> None:
         data = {
             "latitude": self.latitude,
             "longitude": self.longitude,
@@ -66,6 +68,22 @@ class MqttPublisher:
                         "left_state": frame.left_state, "right_state": frame.right_state},
                 "score": fusion.score,
             }
+        elif ecg_sample is not None or fsr_sample is not None:
+            signals = {}
+            if ecg_sample is not None:
+                signals["ecg"] = {
+                    "raw_mv": ecg_sample.raw_mv,
+                    "lo_plus": ecg_sample.lo_plus,
+                    "lo_minus": ecg_sample.lo_minus,
+                    "source": "ad8232_raw",
+                }
+            if fsr_sample is not None:
+                signals["fsr"] = {
+                    "left_mv": fsr_sample.left_mv,
+                    "right_mv": fsr_sample.right_mv,
+                    "source": "fsr_raw",
+                }
+            data["signals"] = signals
         payload = json.dumps(data)
         result = self._client.publish(self.topic, payload, qos=1, retain=False)
         if result.rc != 0:

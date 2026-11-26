@@ -188,8 +188,9 @@ def run(args: argparse.Namespace) -> int:
                     fusion = None
                     if sensor_reader is not None:
                         sensor_reader.poll(time.monotonic())
+                        sensor_now = time.monotonic()
                         if (sensor_reader.latest is not None and
-                                time.monotonic() - sensor_reader.last_received_at <= 1.0 and
+                                sensor_now - sensor_reader.last_received_at <= 1.0 and
                                 status.face_detected):
                             fusion = calculate_fusion(status.alert_active, sensor_reader.latest)
                         current_health = fusion is not None
@@ -229,13 +230,20 @@ def run(args: argparse.Namespace) -> int:
                             )
                     if publisher is not None:
                         publish_now = time.perf_counter()
-                        publish_status = fusion.drowsy if fusion is not None else status.alert_active
-                        if (sensor_reader is None or fusion is not None) and (
+                        raw_ecg = (sensor_reader.latest_ecg if sensor_reader is not None and
+                                   sensor_now - sensor_reader.last_ecg_at <= 1.0 else None) if sensor_reader is not None else None
+                        raw_fsr = (sensor_reader.latest_fsr if sensor_reader is not None and
+                                   sensor_now - sensor_reader.last_fsr_at <= 1.0 else None) if sensor_reader is not None else None
+                        raw_uart_ready = raw_ecg is not None and raw_fsr is not None
+                        publish_status = fusion.drowsy if fusion is not None else False
+                        if (sensor_reader is None or fusion is not None or raw_uart_ready) and (
                                 publish_status != last_published_status or
                                 publish_now - last_publish_time >= args.mqtt_interval):
                             try:
                                 publisher.publish(publish_status, fusion=fusion,
-                                                  frame=sensor_reader.latest if sensor_reader is not None else None)
+                                                  frame=sensor_reader.latest if sensor_reader is not None else None,
+                                                  ecg_sample=raw_ecg if fusion is None else None,
+                                                  fsr_sample=raw_fsr if fusion is None else None)
                                 last_publish_time = publish_now
                                 last_published_status = publish_status
                             except Exception as exc:
@@ -253,9 +261,18 @@ def run(args: argparse.Namespace) -> int:
                         break
                 elif time.perf_counter() - last_log_time >= args.log_interval:
                     ear_text = "--" if status.ear is None else f"{status.ear:.3f}"
+                    uart_text = ""
+                    if sensor_reader is not None:
+                        ecg = sensor_reader.latest_ecg
+                        fsr = sensor_reader.latest_fsr
+                        if ecg is not None and fsr is not None:
+                            uart_text = (
+                                f" ECGraw={ecg.raw_mv}mV LO+={ecg.lo_plus} LO-={ecg.lo_minus}"
+                                f" FSR_L={fsr.left_mv}mV FSR_R={fsr.right_mv}mV"
+                            )
                     print(
                         f"FPS={measured_fps:.1f} EAR={ear_text} "
-                        f"closed={status.closed_frames} alert={status.alert_active}",
+                        f"closed={status.closed_frames} alert={status.alert_active}{uart_text}",
                         flush=True,
                     )
                     last_log_time = time.perf_counter()
